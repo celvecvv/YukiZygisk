@@ -1,0 +1,94 @@
+name: Meow YukiZygisk execmem fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VIOLA_PROFILE: dev
+      VIOLA_NDK_VERSION: 30.0.16248370
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Remove persistent system_server execmem grant
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('kernel/host/policy.c')
+          s = p.read_text()
+          start = s.index('static int yz_policy_allow_named(')
+          end = s.index('/* Written by the authenticated runtime', start)
+          s = s[:start] + s[end:]
+          start = s.index('\tret = yz_policy_allow_named(')
+          end = s.index('\tyz_policy_commit_edit_locked(&edit);', start)
+          s = s[:start] + s[end:]
+          s = s.replace('; system_server execmem allowed', '')
+          assert 'yz_policy_allow_named(' not in s
+          p.write_text(s)
+          PY
+          git diff --check
+          git diff > meow-execmem.patch
+          python3 kernel/tests/test_policy_publish.py -v
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          python3 -m pip install -r tools/requirements-viola.txt
+          sdkmanager --install "ndk;$VIOLA_NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$VIOLA_NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$VIOLA_NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Create isolated development signing identity
+        shell: bash
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/meow-yuki-signing"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Meow YukiZygisk development' ed25519 cert 0
+          primary=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr" {print $10; exit}')
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-add-key "$primary" ed25519 sign 0
+          signer=$(gpg --batch --with-colons --with-subkey-fingerprint --list-keys "$primary" | awk -F: '$1=="sub" {subkey=1; next} subkey && $1=="fpr" {print $10; exit}')
+          test -n "$signer"
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "VIOLA_KEY=$signer" >> "$GITHUB_ENV"
+      - name: Build authenticated userspace
+        shell: bash
+        run: |
+          ./build.sh viola
+          ./build.sh daemon
+          ./build.sh ctl
+          ./build.sh payloads
+      - name: Build Android 16 kernel module
+        shell: bash
+        run: |
+          docker run --rm --privileged -v "$GITHUB_WORKSPACE:/src" -w /src ghcr.io/ylarod/ddk:android16-6.12-20260828 bash -euc '
+            git config --global --add safe.directory /src
+            test -f "$KDIR/Makefile"
+            make -C kernel -j"$(nproc)" KDIR="$KDIR" CC=clang VIOLA_KMI_ID=7 W=1
+            mkdir -p build/out/lkm
+            cp kernel/yukizygisk.ko build/out/lkm/android16-6.12_yukizygisk.ko
+            llvm-strip -d build/out/lkm/android16-6.12_yukizygisk.ko
+          '
+      - name: Package and verify
+        shell: bash
+        run: |
+          ./build.sh package --kmi android16-6.12 --skip-viola --skip-kernel --skip-daemon --skip-ctl --skip-payloads
+          sha256sum build/out/YukiZygisk-*.zip > build/out/SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Meow-YukiZygisk-execmem-fix
+          path: |
+            build/out/YukiZygisk-*.zip
+            build/out/SHA256SUMS
+            meow-execmem.patch
+          if-no-files-found: error
