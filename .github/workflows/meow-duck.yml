@@ -117,11 +117,11 @@ jobs:
         with:
           cache-read-only: 'false'
       - name: Build separate installable APK
-        run: ./gradlew --no-daemon --max-workers=2 :app:assembleDebug
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
       - uses: actions/upload-artifact@v6
         with:
           name: Duck-Meow
           path: |
-            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
             meow-presentation.patch
           if-no-files-found: error
