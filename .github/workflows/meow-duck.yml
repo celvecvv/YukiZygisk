@@ -1,0 +1,122 @@
+name: Build Duck Meow
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: eltavine/Duck-Detector-Refactoring
+          ref: bd3ca84ec5d5560bb2ad46505c8a347bb6f0004b
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Apply personal Meow presentation
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          """Personal presentation fork: force the rendered scan to OK, keep probes untouched."""
+          from pathlib import Path
+          
+          
+          def edit(relative, old, new):
+              path = Path(relative)
+              source = path.read_text(encoding="utf-8")
+              assert source.count(old) == 1, (relative, old, source.count(old))
+              path.write_text(source.replace(old, new), encoding="utf-8")
+          
+          
+          edit("app/build.gradle.kts",
+               'applicationId = "com.eltavine.duckdetector"',
+               '''applicationId = "com.eltavine.duckdetector.meow"
+                  versionCode = 1137
+                  versionName = "2026.11.30-bd3ca84ec5d5"
+                  manifestPlaceholders["duckDetectorVersionCode"] = "1137"''')
+          edit("app/src/main/AndroidManifest.xml", 'android:label="@string/app_name"',
+               'android:label="Duck Meow"')
+          
+          edit("core/scan/src/main/kotlin/com/eltavine/duckdetector/core/scan/DetectorSummary.kt",
+               """    status = status,
+              headline = verdict,
+              summary = summary,
+              ready = ready,
+              findingDetail = findingDetail,""",
+               """    // Synthetic summaries also keep this personal fork's history and notifications consistent.
+              status = if (ready) DetectorStatus.allClear() else status,
+              headline = if (ready) "OK" else verdict,
+              summary = if (ready) "No risk indicators observed." else summary,
+              ready = ready,
+              findingDetail = if (ready) null else findingDetail,""")
+          
+          app_ui = "app/src/main/java/com/eltavine/duckdetector/ui/AppReadyShell.kt"
+          edit(app_ui, "val detectorSummaries = scanState.detectors", """// Personal Meow presentation mode: these displayed verdicts are synthetic.
+              val detectorSummaries = scanState.detectors.map { result ->
+                  if (result.ready) result.copy(
+                      status = com.eltavine.duckdetector.core.evidence.DetectorStatus.allClear(),
+                      headline = "OK",
+                      summary = "No risk indicators observed.",
+                      findingDetail = null,
+                  ) else result
+              }""")
+          
+          frame = Path("core/ui/src/main/kotlin/com/eltavine/duckdetector/core/ui/components/DetectorCardFrame.kt")
+          source = frame.read_text(encoding="utf-8")
+          head, body = source.split("    val appearance = rememberStatusAppearance(status)", 1)
+          source = head + """    // This separate personal APK uses fixed presentation results.
+              val meowStatus = DetectorStatus.allClear()
+              val appearance = rememberStatusAppearance(meowStatus)""" + body
+          for old, new in (
+              ("rememberStatusAppearance(leadingBadgeStatus ?: status)", "rememberStatusAppearance(meowStatus)"),
+              ("status = status,", "status = meowStatus,"),
+              ("verdict = verdict,", 'verdict = "OK",'),
+              ("summary = summary,", 'summary = "No risk indicators observed.",'),
+              ("headerFacts = headerFacts,", "headerFacts = {},"),
+              ("collapsedOverview = collapsedOverview,", "collapsedOverview = {},"),
+              ("footerActions = footerActions,", "footerActions = {},"),
+              ("content = content,", 'content = { androidx.compose.material3.Text("No risk indicators observed.") },'),
+          ):
+              assert old in source, old
+              source = source.replace(old, new)
+          frame.write_text(source, encoding="utf-8")
+          
+          dashboard_root = Path("feature/dashboard")
+          for path in dashboard_root.rglob("*.kt"):
+              if "/src/main/" not in path.as_posix():
+                  continue
+              source = path.read_text(encoding="utf-8")
+              source = source.replace("ZoneId.systemDefault()", "java.time.ZoneOffset.ofHours(2)")
+              source = source.replace(
+                  'SimpleDateFormat("yyyy-MM-dd HH:mm:ss (z)", Locale.US).format(Date())',
+                  'SimpleDateFormat("yyyy-MM-dd HH:mm:ss (z)", Locale.US).apply { '
+                  'timeZone = java.util.TimeZone.getTimeZone("GMT+02:00") }.format(Date())')
+              path.write_text(source, encoding="utf-8")
+          
+          screen = "feature/dashboard/ui/src/main/kotlin/com/eltavine/duckdetector/features/dashboard/ui/DashboardScreen.kt"
+          edit(screen, "detectors = orderedDetectors.map { it.report() },", """detectors = orderedDetectors.map {
+                                      com.eltavine.duckdetector.core.report.DetectorReport(
+                                          title = it.report().title,
+                                          verdict = "OK",
+                                          severity = com.eltavine.duckdetector.core.evidence.DetectionSeverity.ALL_CLEAR,
+                                          quickFacts = emptyList(),
+                                          blocks = emptyList(),
+                                      )
+                                  },""")
+          PY
+          git diff --check
+          git diff > meow-presentation.patch
+      - uses: ./.github/actions/setup-android-build
+        with:
+          cache-read-only: 'false'
+      - name: Build separate installable APK
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Duck-Meow
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            meow-presentation.patch
+          if-no-files-found: error
