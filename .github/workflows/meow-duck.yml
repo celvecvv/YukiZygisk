@@ -38,6 +38,11 @@ jobs:
                   manifestPlaceholders["duckDetectorVersionCode"] = "1137"''')
           edit("app/src/main/AndroidManifest.xml", 'android:label="@string/app_name"',
                'android:label="Duck Meow"')
+          edit("app/src/main/AndroidManifest.xml", 'android:value="duckdetector" />',
+               '''android:value="duckdetector" />
+                      <meta-data
+                          android:name="com.eltavine.duckdetector.launch_activity"
+                          android:value="com.eltavine.duckdetector.MainActivity" />''')
           
           edit("core/scan/src/main/kotlin/com/eltavine/duckdetector/core/scan/DetectorSummary.kt",
                """    status = status,
