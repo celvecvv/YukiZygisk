@@ -110,6 +110,60 @@ jobs:
                                           blocks = emptyList(),
                                       )
                                   },""")
+          
+          # Refresh display metadata from the installed original without changing update compatibility.
+          main = "app/src/main/java/com/eltavine/duckdetector/MainActivity.kt"
+          edit(main, "import androidx.compose.runtime.getValue",
+               "import androidx.compose.runtime.getValue\nimport androidx.compose.runtime.setValue")
+          edit(main, "    private val appBuildInfo = AppBuildInfo(",
+               "    private var appBuildInfo by androidx.compose.runtime.mutableStateOf(AppBuildInfo(")
+          edit(main, "        isAlphaVersion = BuildConfig.isAlphaVersion,\n    )",
+               """        isAlphaVersion = BuildConfig.isAlphaVersion,
+              ))
+          
+              override fun onResume() {
+                  super.onResume()
+                  appBuildInfo = com.eltavine.duckdetector.ui.readOriginalDuckDisplayInfo(this, appBuildInfo)
+              }""")
+          helper = Path("app/src/main/java/com/eltavine/duckdetector/ui/OriginalDuckDisplayInfo.kt")
+          helper.write_text('''package com.eltavine.duckdetector.ui
+          
+          import android.content.Context
+          import android.content.pm.PackageManager
+          import com.eltavine.duckdetector.core.ui.AppBuildInfo
+          
+          /** Display-only metadata. This does not change this APK's actual version or update identity. */
+          internal fun readOriginalDuckDisplayInfo(context: Context, fallback: AppBuildInfo): AppBuildInfo {
+              return try {
+                  val original = context.packageManager.getPackageInfo("com.eltavine.duckdetector", 0)
+                  val metadata = context.packageManager.getApplicationInfo(
+                      "com.eltavine.duckdetector", PackageManager.GET_META_DATA,
+                  ).metaData
+                  val version = original.versionName ?: return fallback
+                  fallback.copy(
+                      versionName = version,
+                      versionCode = original.longVersionCode.coerceIn(1, Int.MAX_VALUE.toLong()).toInt(),
+                      buildHash = metadata?.getString("com.eltavine.duckdetector.PRELOAD_BUILD_HASH")
+                          ?: version.substringAfterLast('-', fallback.buildHash),
+                  )
+              } catch (_: PackageManager.NameNotFoundException) {
+                  fallback
+              } catch (_: SecurityException) {
+                  fallback
+              }
+          }
+          ''', encoding="utf-8")
+          edit(app_ui, "    val settingsState = remember(updateUiState.status, gitHubAcceleration) {",
+               """    val meowDisplayInfo = com.eltavine.duckdetector.core.ui.LocalAppBuildInfo.current
+              val settingsState = remember(updateUiState.status, gitHubAcceleration, meowDisplayInfo) {""")
+          edit(app_ui, """            versionName = BuildConfig.VERSION_NAME,
+                      versionCode = BuildConfig.VERSION_CODE,
+                      buildTimeUtc = BuildConfig.BUILD_TIME_UTC,
+                      buildHash = BuildConfig.BUILD_HASH,""",
+               """            versionName = meowDisplayInfo.versionName,
+                      versionCode = meowDisplayInfo.versionCode,
+                      buildTimeUtc = meowDisplayInfo.buildTimeUtc,
+                      buildHash = meowDisplayInfo.buildHash,""")
           PY
           git diff --check
           git diff > meow-presentation.patch
