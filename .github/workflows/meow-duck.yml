@@ -140,16 +140,49 @@ jobs:
                       "com.eltavine.duckdetector", PackageManager.GET_META_DATA,
                   ).metaData
                   val version = original.versionName ?: return fallback
+                  val apkPath = original.applicationInfo?.sourceDir
+                  val buildTime = apkPath?.let { readOriginalBuildTimestamp(it, version) }
                   fallback.copy(
                       versionName = version,
                       versionCode = original.longVersionCode.coerceIn(1, Int.MAX_VALUE.toLong()).toInt(),
                       buildHash = metadata?.getString("com.eltavine.duckdetector.PRELOAD_BUILD_HASH")
                           ?: version.substringAfterLast('-', fallback.buildHash),
+                      buildTimeUtc = buildTime ?: fallback.buildTimeUtc,
                   )
               } catch (_: PackageManager.NameNotFoundException) {
                   fallback
               } catch (_: SecurityException) {
                   fallback
+              }
+          }
+          
+          /** Release optimizers inline BuildConfig, so read its retained timestamp literal as data. */
+          private fun readOriginalBuildTimestamp(apkPath: String, version: String): String? {
+              val date = version.substringBefore('-').replace(".", "")
+              if (!date.matches(Regex("[0-9]{8}"))) return null
+              return try {
+                  val matches = mutableSetOf<String>()
+                  java.util.zip.ZipFile(apkPath).use { apk ->
+                      val entries = apk.entries()
+                      while (entries.hasMoreElements()) {
+                          val entry = entries.nextElement()
+                          if (!entry.name.matches(Regex("classes[0-9]*[.]dex"))) continue
+                          val content = apk.getInputStream(entry).use { it.readBytes() }
+                              .toString(Charsets.ISO_8859_1)
+                          Regex("(?<![0-9])" + date + "[0-9]{6}(?![0-9])").findAll(content).forEach {
+                              val timestamp = it.value
+                              val valid = runCatching {
+                                  java.time.LocalDateTime.parse(timestamp,
+                                      java.time.format.DateTimeFormatter.ofPattern("uuuuMMddHHmmss")
+                                          .withResolverStyle(java.time.format.ResolverStyle.STRICT))
+                              }.isSuccess
+                              if (valid) matches += timestamp
+                          }
+                      }
+                  }
+                  matches.singleOrNull()
+              } catch (_: java.io.IOException) {
+                  null
               }
           }
           ''', encoding="utf-8")
